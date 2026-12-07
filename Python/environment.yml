@@ -1,15 +1,18 @@
-name: yaib-cohorts2
+name: yaib-cohorts
 channels:
-  - defaults
-  - r
+  - conda-forge
 dependencies:
-  - r
-  - python=3.10
+  - python=3.13
   - notebook
   - pandas
   - numpy
+  - polars
   - pyyaml
   - pyarrow
   - scikit-learn
+  - pip
   - pip:
-    - rpy2
+    # the WeavEHR version the scripts are tested with: main with the ICU stay events (ICU_ADMISSION/ICU_DISCHARGE
+    # with stay_id) that Python/src/weavehr.py needs, the `weavehr build` command the projects are built with, and
+    # the current Sepsis-3 rules; these may still change before WeavEHR 1.0
+    - weavehr @ git+https://github.com/aidh-ms/WeavEHR.git@80cd3d0052acb689db56149f15ee38d3d5b4704c

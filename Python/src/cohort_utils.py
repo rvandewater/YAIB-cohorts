@@ -111,14 +111,14 @@ def make_prevalence_calculator(var: str) -> Callable:
     """Calculate the prevalence of a condition by hospital (e.g., sepsis)
 
     Factory Args:
-        var: name of the ricu concept
+        var: name of the concept
 
     Factory Returns:
         callable prevalence calculator
     
     Args:
         List with two elements: 
-            - data for the ricu concept
+            - data for the concept
             - hospital ids for each patient
 
     Returns:
@@ -137,6 +137,12 @@ def make_prevalence_calculator(var: str) -> Callable:
 
 def make_outcome_windower(window: int, outc_name: str = 'label') -> Callable:
         def outcome_window(x: pd.DataFrame):
-            x[outc_name] = x.groupby('stay_id')[outc_name].ffill(limit=window).bfill(limit=window).fillna(0)
+            x[outc_name] = (
+                x.groupby('stay_id')[outc_name]
+                .ffill(limit=window)
+                .groupby(x['stay_id'])
+                .bfill(limit=window)
+                .fillna(0)
+            )
             return x
         return outcome_window
