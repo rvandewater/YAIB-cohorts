@@ -51,8 +51,13 @@ urine_rate <- function(x, max_gap = hours(24L), interval = NULL, id_type = "icus
 
   res <- rename_cols(x, "urine", old = data_var(x))
   
-  res[, tm := get(ind) - data.table::shift(get(ind)) + 1L, by = c(id)]
-  res[, tm := ifelse(is.na(tm) | tm > max_gap, 1, tm)]
+  # Volumes recorded in the same interval belong together. Without this, each would be treated as one hour of urine
+  # and only the largest would be kept (`aggregate` is "max").
+  res <- res[, list(urine = sum(urine)), by = c(id, ind)]
+
+  # Hours since the last measurement. The first measurement, and any after a gap > max_gap, is divided by 1.
+  res[, tm := as.double(get(ind) - data.table::shift(get(ind)), units = "hours"), by = c(id)]
+  res[, tm := ifelse(is.na(tm) | tm > as.double(max_gap, units = "hours"), 1, tm)]
   res[, val_var := urine / tm]
   
   cols_rm <- c("tm", "urine")
@@ -61,7 +66,7 @@ urine_rate <- function(x, max_gap = hours(24L), interval = NULL, id_type = "icus
 }
 
 
-kdigo_urine <- function(..., keep_components = FALSE, interval = NULL) {
+kdigo_urine <- function(..., max_gap = hours(24L), keep_components = FALSE, interval = NULL) {
   cnc <- c("urine_rate", "weight")
   res <- ricu:::collect_dots(cnc, interval, ...)
   urine_rate <- res[["urine_rate"]]
@@ -69,17 +74,35 @@ kdigo_urine <- function(..., keep_components = FALSE, interval = NULL) {
   
   id <- id_vars(urine_rate)
   ind <- index_var(urine_rate)
+  step <- ricu::interval(urine_rate)
   
-  rate_over_period <- function(dur = hours(1L)) {
+  # A rate describes the time since the previous measurement, so carry it back over that gap (at most max_gap). Hours 
+  # before the first measurement and in longer gaps are unknown and stay NA.
+  grid <- data.table::copy(urine_rate)[, measured_at := get(ind)]
+  span <- grid[, list(start = min(get(ind)), end = max(get(ind))), by = c(id)]
+  grid <- fill_gaps(grid, limits = span)
+  grid[, prev_at := data.table::nafill(as.double(measured_at, units = "hours"), "locf"), by = c(id)]
+  grid[, next_at := data.table::nafill(as.double(measured_at, units = "hours"), "nocb"), by = c(id)]
+  grid[, urine_rate := data.table::nafill(urine_rate, "nocb"), by = c(id)]
+  grid[next_at - prev_at > as.double(max_gap, units = "hours"), urine_rate := NA_real_]
+  
+  # Admission weight, or 75kg if it is missing (including stays that have no row in `weight` at all)
+  grid[, kg := 75]
+  grid[weight[!is.na(weight)], kg := i.weight, on = c(id)]
+  
+  # Mean rate in mL/kg/h over the last `dur` hours; NA unless the entire window is covered by measurements
+  rate_over_period <- function(dur) {
+    n <- as.integer(round(as.double(dur, units = "hours") / as.double(step, units = "hours")))
     name <- paste0("urine_rate_", as.character(dur), "hr")
-    summ <- slide(urine_rate, list(urine_h = sum(get("urine_rate"), na.rm = TRUE)), dur, left_closed = FALSE)
-    summ[weight, urine_h := urine_h / ifelse(is.na(weight), 75, weight), on = c(id)]
-    summ <- rename_cols(summ, name, "urine_h")
-    summ[, .SD, .SDcols = c(id, ind, name)]
+    # algo = "exact", since rounding errors would break the comparison with 0 below
+    grid[, c(name) := data.table::frollmean(urine_rate, n, algo = "exact") / kg, by = c(id)]
+    name
   }
+  windows <- vapply(list(hours(6L), hours(12L), hours(24L)), rate_over_period, character(1L))
   
-  res <- lapply(hours(6L, 12L, 24L), rate_over_period)
-  res <- merge_lst(c(list(urine_rate, weight), res))
+  # Stage only at the times at which urine was measured
+  rates <- grid[!is.na(measured_at), .SD, .SDcols = c(id, ind, windows)]
+  res <- merge_lst(list(urine_rate, weight, rates))
   res[, kdigo_urine := data.table::fcase( # TODO: make work with intervals other than 
     get(ind) >= hours(24L) & urine_rate_24hr < 0.3, 3L,
     get(ind) >= hours(12L) & urine_rate_12hr == 0 , 3L,
